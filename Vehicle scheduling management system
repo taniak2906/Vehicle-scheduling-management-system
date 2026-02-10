@@ -1,0 +1,375 @@
+import tkinter as tk
+from tkinter import ttk, messagebox, filedialog
+import sqlite3
+from datetime import datetime
+import csv
+
+# ================= DATABASE =================
+class Database:
+    def __init__(self):
+        self.conn = sqlite3.connect("vehicle_service.db")
+        self.cur = self.conn.cursor()
+        self.create_tables()
+
+    def create_tables(self):
+        self.cur.execute("""
+        CREATE TABLE IF NOT EXISTS users(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT UNIQUE,
+            password TEXT
+        )""")
+        self.cur.execute("""
+        CREATE TABLE IF NOT EXISTS technicians(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE,
+            available INTEGER
+        )""")
+        self.cur.execute("""
+        CREATE TABLE IF NOT EXISTS services(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer TEXT,
+            vehicle TEXT,
+            model TEXT,
+            date TEXT,
+            time TEXT,
+            technician TEXT,
+            cost REAL,
+            tax REAL,
+            total REAL,
+            status TEXT
+        )""")
+        self.conn.commit()
+
+db = Database()
+
+# ================= LOGIN =================
+class Login:
+    def __init__(self, root):
+        self.root = root
+        root.title("Login")
+        root.geometry("320x260")
+        root.configure(bg="#12002b")
+
+        tk.Label(root, text="Username", bg="#12002b", fg="white").pack(pady=5)
+        self.u = tk.Entry(root)
+        self.u.pack()
+
+        tk.Label(root, text="Password", bg="#12002b", fg="white").pack(pady=5)
+        self.p = tk.Entry(root, show="*")
+        self.p.pack()
+
+        tk.Button(root, text="Login", bg="#6a5acd", fg="white",
+                  command=self.login).pack(pady=10)
+        tk.Button(root, text="Register", bg="#4b0082", fg="white",
+                  command=self.register).pack()
+
+    def login(self):
+        r = db.cur.execute(
+            "SELECT * FROM users WHERE username=? AND password=?",
+            (self.u.get(), self.p.get())
+        ).fetchone()
+        if r:
+            self.root.destroy()
+            main_app()
+        else:
+            messagebox.showerror("Error", "Invalid credentials")
+
+    def register(self):
+        try:
+            db.cur.execute(
+                "INSERT INTO users(username,password) VALUES(?,?)",
+                (self.u.get(), self.p.get())
+            )
+            db.conn.commit()
+            messagebox.showinfo("Success", "Registration successful")
+        except:
+            messagebox.showerror("Error", "User already exists")
+
+# ================= MAIN APP =================
+def main_app():
+    root = tk.Tk()
+    root.title("Vehicle Service Management System")
+    root.geometry("1300x720")
+    root.configure(bg="#0b0033")
+
+    tk.Label(root, text="ABC VEHICLE SERVICE CENTER",
+             bg="#0b0033", fg="#b388ff",
+             font=("Arial", 24, "bold"), pady=10).pack(fill="x")
+
+    nb = ttk.Notebook(root)
+    nb.pack(fill="both", expand=True)
+
+    service_tab = ServiceModule(nb)
+    tech_tab = TechnicianModule(nb)
+    ReportModule(nb)
+
+    def on_tab_change(event):
+        if nb.tab(nb.index("current"))["text"] == "Technicians":
+            tech_tab.load()
+
+    nb.bind("<<NotebookTabChanged>>", on_tab_change)
+    root.mainloop()
+
+# ================= SERVICE MODULE =================
+class ServiceModule:
+    def __init__(self, nb):
+        self.frame = tk.Frame(nb, bg="#12002b")
+        nb.add(self.frame, text="Service Scheduling")
+
+        form = tk.LabelFrame(self.frame, text="New Service",
+                             bg="#12002b", fg="#7aa2ff")
+        form.pack(fill="x", padx=10, pady=5)
+
+        self.entries = {}
+        fields = ["Customer", "Vehicle", "Model", "Cost"]
+        for i, f in enumerate(fields):
+            tk.Label(form, text=f, bg="#12002b", fg="white").grid(row=i, column=0)
+            e = tk.Entry(form)
+            e.grid(row=i, column=1)
+            self.entries[f] = e
+
+        tk.Label(form, text="Technician", bg="#12002b", fg="white").grid(row=4, column=0)
+        self.tech = ttk.Combobox(form, state="readonly")
+        self.tech.grid(row=4, column=1)
+
+        self.date_lbl = tk.Label(form, bg="#12002b", fg="#80dfff")
+        self.time_lbl = tk.Label(form, bg="#12002b", fg="#80dfff")
+        self.date_lbl.grid(row=0, column=3)
+        self.time_lbl.grid(row=1, column=3)
+
+        tk.Button(form, text="Add Service",
+                  bg="#4b0082", fg="white",
+                  command=self.add).grid(row=2, column=3, rowspan=2, padx=20)
+
+        btns = tk.Frame(self.frame, bg="#12002b")
+        btns.pack(pady=5)
+
+        tk.Button(btns, text="Start",
+                  bg="#1e90ff", fg="white",
+                  command=self.start).grid(row=0, column=0, padx=5)
+
+        tk.Button(btns, text="Complete",
+                  bg="#00ced1", fg="black",
+                  command=self.complete).grid(row=0, column=1, padx=5)
+
+        self.tree = ttk.Treeview(
+            self.frame,
+            columns=("ID", "Vehicle", "Technician", "Status", "Total"),
+            show="headings"
+        )
+        for c in self.tree["columns"]:
+            self.tree.heading(c, text=c)
+        self.tree.pack(fill="both", expand=True, padx=10, pady=10)
+
+        self.refresh()
+        self.load()
+
+    def refresh(self):
+        now = datetime.now()
+        self.date_lbl.config(text="Date: " + now.strftime("%Y-%m-%d"))
+        self.time_lbl.config(text="Time: " + now.strftime("%H:%M"))
+        self.tech["values"] = [
+            r[0] for r in db.cur.execute(
+                "SELECT name FROM technicians WHERE available=1"
+            )
+        ]
+        self.frame.after(60000, self.refresh)
+
+    def add(self):
+        cost = float(self.entries["Cost"].get())
+        tax = cost * 0.18
+        total = cost + tax
+        now = datetime.now()
+
+        db.cur.execute("""
+        INSERT INTO services(customer,vehicle,model,date,time,technician,cost,tax,total,status)
+        VALUES(?,?,?,?,?,?,?,?,?,?)
+        """, (
+            self.entries["Customer"].get(),
+            self.entries["Vehicle"].get(),
+            self.entries["Model"].get(),
+            now.strftime("%Y-%m-%d"),
+            now.strftime("%H:%M"),
+            self.tech.get(),
+            cost, tax, total, "Pending"
+        ))
+
+        db.cur.execute(
+            "UPDATE technicians SET available=0 WHERE name=?",
+            (self.tech.get(),)
+        )
+        db.conn.commit()
+        self.load()
+
+    def load(self):
+        self.tree.delete(*self.tree.get_children())
+        for r in db.cur.execute(
+            "SELECT id,vehicle,technician,status,total FROM services WHERE status!='Completed'"
+        ):
+            self.tree.insert("", tk.END, values=r)
+
+    def start(self):
+        if not self.tree.selection():
+            return
+        sid = self.tree.item(self.tree.selection()[0])["values"][0]
+        db.cur.execute("UPDATE services SET status='On Process' WHERE id=?", (sid,))
+        db.conn.commit()
+        self.load()
+
+    def complete(self):
+        if not self.tree.selection():
+            return
+        sid, _, tech, _, _ = self.tree.item(self.tree.selection()[0])["values"]
+        db.cur.execute("UPDATE services SET status='Completed' WHERE id=?", (sid,))
+        db.cur.execute("UPDATE technicians SET available=1 WHERE name=?", (tech,))
+        db.conn.commit()
+        self.load()
+
+# ================= TECHNICIAN MODULE =================
+class TechnicianModule:
+    def __init__(self, nb):
+        self.frame = tk.Frame(nb, bg="#12002b")
+        nb.add(self.frame, text="Technicians")
+
+        tk.Label(self.frame, text="Technician Name",
+                 bg="#12002b", fg="white").pack(pady=5)
+        self.name = tk.Entry(self.frame)
+        self.name.pack()
+
+        tk.Button(self.frame, text="Add Technician",
+                  bg="#4b0082", fg="white",
+                  command=self.add).pack(pady=5)
+
+        self.tree = ttk.Treeview(
+            self.frame, columns=("Name", "Status"), show="headings")
+        self.tree.heading("Name", text="Name")
+        self.tree.heading("Status", text="Status")
+        self.tree.pack(fill="both", expand=True, padx=10, pady=10)
+
+        self.load()
+
+    def add(self):
+        try:
+            db.cur.execute(
+                "INSERT INTO technicians(name,available) VALUES(?,1)",
+                (self.name.get(),)
+            )
+            db.conn.commit()
+            self.load()
+        except:
+            messagebox.showerror("Error", "Technician already exists")
+
+    def load(self):
+        self.tree.delete(*self.tree.get_children())
+        for r in db.cur.execute("SELECT name,available FROM technicians"):
+            self.tree.insert("", tk.END,
+                             values=(r[0], "Available" if r[1] else "Busy"))
+
+# ================= REPORT MODULE =================
+class ReportModule:
+    def __init__(self, nb):
+        self.frame = tk.Frame(nb, bg="#12002b")
+        nb.add(self.frame, text="Reports")
+
+        top = tk.LabelFrame(self.frame, text="Report Filters",
+                            bg="#12002b", fg="#b388ff")
+        top.pack(fill="x", padx=10, pady=5)
+
+        tk.Label(top, text="Date (YYYY-MM-DD)",
+                 bg="#12002b", fg="white").grid(row=0, column=0)
+        self.date = tk.Entry(top)
+        self.date.grid(row=0, column=1)
+
+        buttons = [
+            ("Particular Day", self.particular),
+            ("Daily", self.daily),
+            ("Weekly", self.weekly),
+            ("Monthly", self.monthly),
+            ("Yearly", self.yearly)
+        ]
+
+        for i, (t, cmd) in enumerate(buttons):
+            tk.Button(top, text=t, bg="#6a5acd",
+                      fg="white", command=cmd).grid(row=0, column=2+i, padx=3)
+
+        self.tree = ttk.Treeview(
+            self.frame,
+            columns=("Date", "Vehicle", "Technician", "Amount"),
+            show="headings"
+        )
+        for c in self.tree["columns"]:
+            self.tree.heading(c, text=c)
+            self.tree.column(c, width=220)
+
+        self.tree.pack(fill="both", expand=True, padx=10, pady=10)
+
+        tk.Button(self.frame, text="Export CSV",
+                  bg="#4b0082", fg="white",
+                  command=self.export).pack(pady=5)
+
+    def show_records(self, rows):
+        self.tree.delete(*self.tree.get_children())
+        total = 0
+        for r in rows:
+            self.tree.insert("", tk.END, values=r)
+            total += r[3]
+        self.tree.insert("", tk.END, values=("TOTAL", "", "", total))
+
+    def particular(self):
+        rows = db.cur.execute("""
+            SELECT date, vehicle, technician, total
+            FROM services
+            WHERE status='Completed' AND date=?
+        """, (self.date.get(),)).fetchall()
+        self.show_records(rows)
+
+    def daily(self):
+        rows = db.cur.execute("""
+            SELECT date, vehicle, technician, total
+            FROM services
+            WHERE status='Completed'
+        """).fetchall()
+        self.show_records(rows)
+
+    def weekly(self):
+        rows = db.cur.execute("""
+            SELECT date, vehicle, technician, total
+            FROM services
+            WHERE status='Completed'
+            AND strftime('%Y-W%W', date)=strftime('%Y-W%W','now')
+        """).fetchall()
+        self.show_records(rows)
+
+    def monthly(self):
+        rows = db.cur.execute("""
+            SELECT date, vehicle, technician, total
+            FROM services
+            WHERE status='Completed'
+            AND substr(date,1,7)=substr(date('now'),1,7)
+        """).fetchall()
+        self.show_records(rows)
+
+    def yearly(self):
+        rows = db.cur.execute("""
+            SELECT date, vehicle, technician, total
+            FROM services
+            WHERE status='Completed'
+            AND substr(date,1,4)=substr(date('now'),1,4)
+        """).fetchall()
+        self.show_records(rows)
+
+    def export(self):
+        file = filedialog.asksaveasfilename(defaultextension=".csv")
+        if not file:
+            return
+        with open(file, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["Date", "Vehicle", "Technician", "Amount"])
+            for i in self.tree.get_children():
+                w.writerow(self.tree.item(i)["values"])
+
+# ================= START =================
+if __name__ == "__main__":
+    root = tk.Tk()
+    Login(root)
+    root.mainloop()
